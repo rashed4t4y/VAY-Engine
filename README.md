@@ -1,12 +1,32 @@
 <img src="docs/terminal.png" width="320" alt="VAY in copper and teal terminal blocks">
 
-# VAY Engine 1.2.0-alpha.1
+# VAY Engine
 
-**Experimental branch** · [Test the 3D preview](docs/Preview.md) · [Stable 1.1.0](https://github.com/vaytechlounge/VAY-Engine/releases/tag/v1.1.0)
+VAY Engine is an open-source Rust game engine from VAY Studios. Build and export **2D games** in the stable editor, or try the **experimental 3D viewport** alongside the 2D workspace in the preview build.
 
-Build 2D games in a Rust editor with Lua scripting, Rapier physics and a wgpu renderer. Start with **Blank 2D scene** or open **Copper Crossing** to inspect a complete platformer. **Drop Lab** and **Signal Run** retain their dedicated editors.
+[User guide](docs/Guide.md) · [Roadmap](#roadmap) · [Discussions](https://github.com/vaytechlounge/VAY-Engine/discussions) · [Discord](https://discord.gg/5cuchxRfgN) · [Contribute](CONTRIBUTING.md)
 
-[Windows downloads](https://github.com/vaytechlounge/VAY-Engine/releases) · [User guide](docs/Guide.md) · [Discussions](https://github.com/vaytechlounge/VAY-Engine/discussions) · [Discord](https://discord.gg/5cuchxRfgN) · [Contribute](CONTRIBUTING.md)
+## Choose a build
+
+| Build | What you can do |
+| --- | --- |
+| [Stable 1.1.0](https://github.com/vaytechlounge/VAY-Engine/releases/tag/v1.1.0) · Windows installer or portable | Create 2D scenes, script gameplay in Lua, simulate physics with Rapier and export standalone games. |
+| [Preview 1.2.0-alpha.1](https://github.com/vaytechlounge/VAY-Engine/releases/tag/v1.2.0-alpha.1) · Windows portable | Switch between 2D and 3D in one editor. Orbit, pan, zoom, pick objects and edit their position, rotation and scale. |
+| [Preview branch](https://github.com/vaytechlounge/VAY-Engine/tree/experimental/3d-viewport) · Build from source | Also try **Frame selected** and **Reset camera** from [PR #7](https://github.com/vaytechlounge/VAY-Engine/pull/7). These controls arrived after alpha.1. |
+
+Windows builds are unsigned. Extract the preview into a fresh folder. **3D edits last only for the current session.** Saving, model import, physics and game export are currently unavailable in 3D.
+
+## Explore the 3D preview
+
+![Two overlapping cubes and a sphere on a plane, captured from the 3D render target](https://raw.githubusercontent.com/vaytechlounge/VAY-Engine/v1.2.0-alpha.1/docs/viewport.png)
+
+Choose **3D Preview** in the launcher. Click the overlapping cubes, move the front cube aside and select the one behind it. Drag to orbit, right drag to pan and scroll to zoom. Switch back to **2D** to return to your project.
+
+The [3D viewport](https://github.com/vaytechlounge/VAY-Engine/blob/experimental/3d-viewport/src/viewport.rs) shares the editor’s wgpu device and queue. It draws into its own color and depth textures. The existing 2D renderer stays independent.
+
+**Help test it.** Try the [alpha walkthrough](https://github.com/vaytechlounge/VAY-Engine/blob/v1.2.0-alpha.1/docs/Preview.md) or [latest branch checklist](https://github.com/vaytechlounge/VAY-Engine/blob/experimental/3d-viewport/docs/Preview.md). We especially need [reports from physical monitors with different scaling](https://github.com/vaytechlounge/VAY-Engine/issues/4). Include the build, OS, GPU and scaling on each display.
+
+## Build a 2D game
 
 ![Copper Crossing in the VAY scene editor, rendered headlessly](docs/editor.png)
 
@@ -14,7 +34,7 @@ Build 2D games in a Rust editor with Lua scripting, Rapier physics and a wgpu re
 
 Run `bash scripts/vay.sh` or `cargo run --locked -- --banner` for the [source engraving](src/main.rs) without opening the editor. The launcher and toolbar logo use the same block lettering.
 
-## Start here
+### Example projects
 
 [User guide](docs/Guide.md) covers installation, recovery, scene creation, collision settings, Lua callbacks, keyboard controls and game export.
 
@@ -31,13 +51,15 @@ On pushes to main, [Engine checks](https://github.com/vaytechlounge/VAY-Engine/a
 
 ## Run on Windows
 
-Install stable Rust with the MSVC toolchain and Visual Studio Build Tools with Desktop development with C++. Use a recent graphics driver. From PowerShell:
+Install stable Rust with the MSVC toolchain and Visual Studio Build Tools with Desktop development with C++. Use a recent graphics driver. The default checkout runs the stable 2D editor. In PowerShell, run the following commands.
 
 ```powershell
 git clone https://github.com/vaytechlounge/VAY-Engine.git
 Set-Location VAY-Engine
 cargo run --locked
 ```
+
+For the latest 3D controls, run `git switch experimental/3d-viewport` in the cloned repository, then `cargo run --locked`. Use `git switch main` to return to 2D development.
 
 On Debian or Ubuntu install build-essential, pkg-config and libasound2-dev alongside Rust. Run from a graphical session with a wgpu-compatible adapter. Audio is optional at runtime.
 
@@ -82,22 +104,20 @@ Run `cargo fmt --check`, `cargo test --locked` and `cargo build --locked` before
 
 ## Roadmap
 
-These are development goals. The current release focuses on 2D.
+These milestones describe the proposed order of work. Dates and scope may change with testing and contributor feedback.
 
-| Target | Focus |
-| --- | --- |
-| 1.2 | Improve physics editing, undo and sprite animation |
-| 1.3 | Add project templates and explore a plugin API |
-| 1.4 | Evaluate Steam distribution and desktop compatibility |
-| 1.5 | Prototype a separate 3D viewport with depth testing and glTF |
-| 2.0 | Extend the editor to 3D lighting and physics |
+| Milestone | Goal | How we’ll check it |
+| --- | --- | --- |
+| 1.2 · Editor reliability | Refine camera controls, picking and 2D undo. | Move the window between monitors at 100% and 150% scaling, resize the panel and select both cubes. Verify existing 2D projects still open, play and export. |
+| 1.3 · Editable 3D scenes | Add persistent object IDs, scene saving and transform undo. | Save a scene, reopen it, move one object and undo without affecting its neighbors. |
+| 1.4 · Desktop testing | Expand project templates, test desktop builds and evaluate Steam distribution. | Build and export a 2D game from a clean installation. Check software eligibility before committing to Steam. |
+| 1.5 · glTF import | Preserve mesh instances and parent transforms. | Load two instances of one mesh under different parents. Pick the nearer one, frame it and undo a move without changing the other. |
+| 2.0 · Playable 3D games | Add 3D physics, lighting, shadows and standalone export. | Build a small playable scene and run the exported game outside the editor. |
 
-### 3D viewport experiment
+### Contribute
 
-Following [@ansh1325’s suggestion](https://github.com/orgs/community/discussions/216564#discussioncomment-20796290), this branch tests a separate offscreen 3D pass using the editor’s existing wgpu device and queue. Keep the 2D renderer unchanged.
+Start with a [good first issue](https://github.com/vaytechlounge/VAY-Engine/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22) or [review the viewport](https://github.com/vaytechlounge/VAY-Engine/pull/6). Target `experimental/3d-viewport` for 3D changes. See the [contribution guide](CONTRIBUTING.md) for local checks.
 
-Before adding glTF, orbit two overlapping cubes and verify that clicking the overlap selects the nearer cube. Repeat after resizing the panel and moving the window between displays with different scale factors. Check that existing 2D projects still open and play.
-
-The design is open for [feedback on rendering and picking](https://github.com/orgs/community/discussions/216564).
+Thanks to [@ansh1325](https://github.com/orgs/community/discussions/216564#discussioncomment-20796290) for the rendering advice, [@AbuSufian777](https://github.com/orgs/community/discussions/216564#discussioncomment-20798689) for the display scaling guidance and [@rashed4t4y](https://github.com/vaytechlounge/VAY-Engine/pull/7) for the camera controls, testing and glTF test idea.
 
 Commercial VAY Studios games remain separate from the engine.
