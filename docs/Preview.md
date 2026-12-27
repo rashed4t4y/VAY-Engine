@@ -10,8 +10,14 @@ Extract the unsigned Windows x64 portable ZIP to a fresh writable folder and sta
 
 1. Select **3D Preview** at the top of the launcher. Left drag to orbit, right drag to pan and scroll to zoom.
 2. Click where the two cubes overlap. Check that Copper is selected. Move it aside with Position X and click the newly exposed teal cube. Rotate it and change its scale.
-3. Resize the inspector and window. Move between displays with different scaling if available. Check the sphere stays round and clicking near its edge selects it accurately.
-4. Switch back to **2D**, open Copper Crossing and play it. Switch tabs again. Edits should persist across tab switches and disappear on reset or exit.
+3. Move the sphere out of view. Select **Sphere** in the inspector and click **Frame selected**. The camera centers on the sphere and adjusts the zoom while keeping the orbit angle. For a large object in a narrow panel, widen the viewport if you reach the zoom limit.
+4. Resize the inspector and window. Move between displays with different scaling if available. Check the sphere stays round and clicking near its edge selects it accurately.
+5. Orbit, pan and zoom, then click **Reset camera**. The opening view should return. Check that the sphere is still selected and the edited transforms are unchanged.
+6. Switch back to **2D**, open Copper Crossing and play it. Switch tabs again. Edits should persist across tab switches. **Reset scene and camera** discards all edits, as does exiting the editor.
+
+Here is the 700 × 420 preview after moving Teal to X = 8 and choosing **Frame selected**. The camera follows the selection once. You can still orbit and pan freely.
+
+![Teal centered in the viewport with its edited X position visible in the inspector](viewport-frame-selected.png)
 
 ## Report results or contribute
 
