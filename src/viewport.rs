@@ -138,6 +138,10 @@ impl Scene {
         Mat4::perspective_rh(PI / 4., aspect, 0.05, 400.)
             * Mat4::look_at_rh(eye, self.target, Vec3::Y)
     }
+    // The image fills this logical rect even when the GPU target is rounded or capped.
+    fn viewport_matrix(&self, rect: egui::Rect) -> Mat4 {
+        self.matrix(rect.width() / rect.height())
+    }
     fn pick(&self, m: Mat4, x: f32, y: f32) -> Option<usize> {
         let inv = m.inverse();
         let a = inv.project_point3(Vec3::new(x, y, 0.));
@@ -406,7 +410,7 @@ impl Preview {
             s.distance = (s.distance * (-ui.input(|i| i.smooth_scroll_delta.y) * 0.003).exp())
                 .clamp(1., 80.);
         }
-        let m = s.matrix(size[0] as f32 / size[1] as f32);
+        let m = s.viewport_matrix(rect);
         if response.clicked() {
             if let Some(p) = response.interact_pointer_pos() {
                 let uv = (p - rect.min) / rect.size();
@@ -447,6 +451,21 @@ mod tests {
     use super::*;
     fn overlap(s: &Scene, m: Mat4) -> Vec3 {
         m.project_point3(s.objects[0].pos)
+    }
+    #[test]
+    fn fractional_scaling_keeps_projection_in_points() {
+        let s = Scene::default();
+        let logical = egui::vec2(641.25, 479.5);
+        for scale in [1.25_f32, 1.5] {
+            let pixels = logical * scale;
+            let rect = egui::Rect::from_min_size(egui::pos2(12., 7.), logical);
+            let aspect = logical.x / logical.y;
+            assert_ne!(pixels.x.round() / pixels.y.round(), aspect);
+            let m = s.viewport_matrix(rect);
+            assert_eq!(m, s.matrix(aspect));
+            let p = m.project_point3(s.objects[2].pos);
+            assert_eq!(s.pick(m, p.x, p.y), Some(2));
+        }
     }
     #[test]
     fn picking_tracks_aspect_and_depth() {
