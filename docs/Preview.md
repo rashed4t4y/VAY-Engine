@@ -33,12 +33,30 @@ Open **3D Preview** and select **glTF instances**. The editor reads [instances.g
 
 1. Click the overlap at the center of the viewport. **Copper** (node 3) should win over **Teal** (node 1). Click **Frame selected**. Copper should fit the view. Choose **Reset camera** to see the overlap again.
 2. Drag Copper’s local **Position X** from 0.25 to about 4 in one motion. Click the same spot. Teal should be selected and its local X should still be −0.25.
-3. With Teal selected, click **Undo** once. Copper should return to the overlap. **Redo** should move only Copper. **Primitives** and **glTF instances** each keep their own last 64 transform edits.
+3. With Teal selected, click **Undo** once. Copper should return to the overlap. **Redo** should move only Copper. Each sample keeps its own last 64 transform edits.
 4. Choose **Save**, restart the editor, select **glTF instances** and click **Reopen**. Check that the selection and local transforms return. Move one instance, undo and check its neighbor again.
 
-**Save** replaces one snapshot per sample in the working directory, under `.vay-preview/primitives.json` or `.vay-preview/instances.json`. **Reopen** replaces unsaved edits in that sample and starts with its default camera and an empty history. A failed load leaves the active scene intact. Closing the editor loses unsaved edits.
+**Save** replaces one snapshot per sample in the working directory under `.vay-preview/` (`primitives.json`, `instances.json` or `nested.json`). **Reopen** replaces unsaved edits in that sample and starts with its default camera and an empty history. A failed load leaves the active scene intact. Closing the editor loses unsaved edits.
 
-This example covers the bundled static GLB only. External file import, materials, animation, 3D physics and 3D game export are outside this preview. Run `cargo run --locked -- --self-test` for a headless pick, move and undo check.
+## Nested parent transforms
+
+[Abdur Rahman Ohi proposed the next test](https://github.com/vaytechlounge/VAY-Engine/pull/7#issuecomment-8128860583) after the two-instance example.
+
+> How about rotating the parent and applying nonuniform scale one level above it?
+
+Choose **3D Preview → Nested**. In [nested.glb](nested.glb), Copper sits under **Stretch / Pivot / Copper**. Pivot rotates 35° around Z. Stretch scales X, Y and Z by 1.35, 0.72 and 1.10. The order matters. Copper’s local X now moves it up and right. Teal stays under its original parent.
+
+1. Click the overlap at the center. **Copper** (node 3) should be selected. Choose **Frame selected** and narrow the window. Frame it again. [All tips should fit](nested-frame.png) and clicking the center should still pick Copper.
+2. Choose **Reset camera**. Drag Copper’s **Position X** from 0.25 to 2.50 in one motion. Click the same spot. Check that **Teal** (node 1) is selected at X = −0.25.
+3. With Teal selected, press **Undo** once. Copper should return to the overlap while Teal remains selected. Select Copper to verify X = 0.25. **Redo** moves Copper again.
+
+| After moving Copper and clicking Teal | After one undo with Teal selected |
+| --- | --- |
+| ![Teal exposed at the center](nested-move.png) | ![Copper restored with Teal still selected](nested-undo.png) |
+
+Switch between the three samples, then return to **Nested**. Check that its camera, selection and edits persist. Save, reset and reopen to check the local transforms against the original parents.
+
+Both glTF examples use bundled static assets. External file import, materials, animation, 3D physics and 3D game export are outside this preview. Run `cargo run --locked -- --self-test` for a headless pick, frame, move and undo check. Run `cargo test --locked nested_` for the hierarchy regressions.
 
 ## Report results or contribute
 
