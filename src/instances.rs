@@ -1,11 +1,10 @@
-//! Load only the bundled, static glTF example. The GLB supplies geometry and
+//! Load only the bundled, static glTF examples. Each GLB supplies geometry and
 //! transforms, while the preview assigns the two colors for picking tests.
-use super::{Mat4, Object, Quat, Scene, Shape, Triangle, Vec3};
+use super::{Mat4, Object, Quat, Sample, Scene, Shape, Triangle, Vec3};
 use std::sync::Arc;
 
-pub(super) fn scene() -> Scene {
-    let gltf = gltf::Gltf::from_slice(include_bytes!("../docs/instances.glb"))
-        .expect("valid bundled instance scene");
+pub(super) fn load(sample: Sample, bytes: &[u8]) -> Scene {
+    let gltf = gltf::Gltf::from_slice(bytes).expect("valid bundled instance scene");
     let blob = gltf.blob.as_deref().expect("embedded GLB buffer");
     let mesh = gltf.meshes().next().expect("crystal");
     let primitive = mesh.primitives().next().expect("triangle list");
@@ -18,33 +17,9 @@ pub(super) fn scene() -> Scene {
         .collect();
 
     let mut objects = Vec::new();
-    for parent in gltf.default_scene().unwrap().nodes() {
-        let world = Mat4::from_cols_array_2d(&parent.transform().matrix());
-        for node in parent.children() {
-            assert_eq!(node.mesh().unwrap().index(), mesh.index());
-            let (translation, rotation, scale) = node.transform().decomposed();
-            let (x, y, z) = Quat::from_array(rotation).to_euler(glam::EulerRot::XYZ);
-            let name = node.name().unwrap();
-            objects.push(Object {
-                // Nodes 1 and 3 share mesh 0. The node indices belong to this
-                // version of the embedded asset and survive draw-order changes.
-                id: node.index(),
-                name: name.into(),
-                parent: world,
-                shape: Shape::Mesh(triangles.clone()),
-                pos: translation.into(),
-                // Quaternion decomposition can produce negative zero in the inspector.
-                rot: Vec3::new(x, y, z).map(|a| if a == 0. { 0. } else { a.to_degrees() }),
-                scale: scale.into(),
-                color: if name == "Copper" {
-                    Vec3::new(1., 0.53, 0.22)
-                } else {
-                    Vec3::new(0.16, 0.85, 0.78)
-                },
-            });
-        }
+    for root in gltf.default_scene().unwrap().nodes() {
+        visit(root, Mat4::IDENTITY, "", &triangles, &mut objects);
     }
-    let sample = super::Sample::Instances;
     Scene {
         objects,
         selected: 0,
@@ -54,13 +29,134 @@ pub(super) fn scene() -> Scene {
     }
 }
 
+// Keep the complete ancestor matrix. A rotation under nonuniform scale
+// can introduce shear, which a decomposed world transform would lose.
+fn visit(
+    node: gltf::Node<'_>,
+    parent: Mat4,
+    path: &str,
+    triangles: &Arc<[Triangle]>,
+    objects: &mut Vec<Object>,
+) {
+    let name = node.name().unwrap_or("Node");
+    let path = if path.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{path} / {name}")
+    };
+    if let Some(mesh) = node.mesh() {
+        // Both fixtures have a single shared mesh. Only the child TRS is editable.
+        assert_eq!(mesh.index(), 0);
+        let (translation, rotation, scale) = node.transform().decomposed();
+        let (x, y, z) = Quat::from_array(rotation).to_euler(glam::EulerRot::XYZ);
+        objects.push(Object {
+            id: node.index(),
+            name: name.into(),
+            path: path.clone(),
+            parent,
+            shape: Shape::Mesh(triangles.clone()),
+            pos: translation.into(),
+            // Quaternion decomposition can produce negative zero in the inspector.
+            rot: Vec3::new(x, y, z).map(|a| if a == 0. { 0. } else { a.to_degrees() }),
+            scale: scale.into(),
+            color: if name == "Copper" {
+                Vec3::new(1., 0.53, 0.22)
+            } else {
+                Vec3::new(0.16, 0.85, 0.78)
+            },
+        });
+    }
+    let world = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
+    for child in node.children() {
+        visit(child, world, &path, triangles, objects);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn nested_rotation_then_scale_preserves_shear_and_sibling() {
+        let scene = Sample::Nested.scene();
+        let [rear, front] = &scene.objects[..] else {
+            panic!("expected two crystal nodes");
+        };
+        assert_eq!(front.path, "Stretch / Pivot / Copper");
+        assert_eq!(rear.path, "Rear pivot / Teal");
+        assert_eq!(
+            rear.triangles(),
+            Sample::Instances.scene().objects[0].triangles()
+        );
+        let (Shape::Mesh(a), Shape::Mesh(b)) = (&rear.shape, &front.shape) else {
+            panic!("expected shared geometry");
+        };
+        assert!(Arc::ptr_eq(a, b));
+
+        // Independent point-by-point oracle. Rotating *after* stretching or
+        // dropping the shear during a world TRS decomposition changes the tips.
+        let pivot = Quat::from_rotation_z(35_f32.to_radians());
+        let spin = Quat::from_rotation_y(21_f32.to_radians());
+        let expected = |p: Vec3| {
+            let local = Vec3::new(0.25, 0., 0.) + spin * p;
+            let rotated = Vec3::new(-0.65, -0.35, 1.) + pivot * local;
+            Vec3::new(0.05, 0.04, 0.) + Vec3::new(1.35, 0.72, 1.1) * rotated
+        };
+        for (vertex, world) in b
+            .iter()
+            .flatten()
+            .zip(front.triangles().into_iter().flatten())
+        {
+            assert!(world.abs_diff_eq(expected(*vertex), 1e-5));
+        }
+    }
+
+    #[test]
+    fn nested_frame_pick_and_undo_with_teal_selected() {
+        let mut scene = Sample::Nested.scene();
+        let view = scene.camera.matrix(1.);
+        let copper = scene.pick(view, 0., 0.).unwrap();
+        scene.selected = copper;
+        let object = &scene.objects[copper];
+        assert_eq!(object.id, 3);
+        let before = object.transform();
+        let rendered = object.triangles();
+        for aspect in [0.55, 1., 1.9] {
+            scene.camera.frame(object, aspect);
+            let m = scene.camera.matrix(aspect);
+            assert!(scene
+                .camera
+                .target
+                .abs_diff_eq(Vec3::new(-0.5510362, -0.1087562, 1.1), 1e-5));
+            assert_eq!(scene.pick(m, 0., 0.), Some(copper));
+            for vertex in rendered.iter().flatten() {
+                let p = m.project_point3(*vertex);
+                assert!(p.x.abs() < 1. && p.y.abs() < 1. && (0.0..1.0).contains(&p.z));
+            }
+        }
+        scene.reset_camera();
+        scene.objects[copper].pos.x = 2.5;
+        let moved = scene.objects[copper].transform();
+        scene.history.edit(before, moved, false);
+        let teal = scene.pick(view, 0., 0.).unwrap();
+        scene.selected = teal;
+        assert_eq!(scene.objects[teal].id, 1);
+        let neighbor = scene.objects[teal].transform();
+        scene.undo();
+        assert_eq!(scene.selected, teal);
+        assert_eq!(scene.objects[teal].transform(), neighbor);
+        assert_eq!(scene.objects[copper].transform(), before);
+        assert_eq!(scene.objects[copper].triangles(), rendered);
+        assert_eq!(scene.pick(view, 0., 0.), Some(copper));
+        scene.redo();
+        assert_eq!(scene.selected, teal);
+        assert_eq!(scene.objects[copper].transform(), moved);
+        assert_eq!(scene.pick(view, 0., 0.), Some(teal));
+    }
+
+    #[test]
     fn one_mesh_two_parents_pick_frame_move_and_undo() {
-        let mut s = scene();
+        let mut s = Sample::Instances.scene();
         assert_eq!(s.objects.len(), 2);
         let [rear, front] = &s.objects[..] else {
             unreachable!()

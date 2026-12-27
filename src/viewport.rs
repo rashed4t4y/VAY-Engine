@@ -14,7 +14,13 @@ use std::f32::consts::{PI, TAU};
 
 /// Exercise the embedded scene in packaged builds without creating a GPU device.
 pub fn check_instances() -> Result<(), &'static str> {
-    let mut s = instances::scene();
+    for sample in [Sample::Instances, Sample::Nested] {
+        check_overlap(sample.scene())?;
+    }
+    Ok(())
+}
+
+fn check_overlap(mut s: Scene) -> Result<(), &'static str> {
     let view = s.camera.matrix(1.);
     let front = s
         .pick(view, 0., 0.)
@@ -22,13 +28,27 @@ pub fn check_instances() -> Result<(), &'static str> {
     if s.objects[front].name != "Copper" {
         return Err("3D preview picked the rear instance");
     }
-    s.history.record(s.objects[front].transform());
+    s.selected = front;
+    let before = s.objects[front].transform();
+    s.camera.frame(&s.objects[front], 1.);
+    if s.pick(s.camera.matrix(1.), 0., 0.) != Some(front) {
+        return Err("3D preview lost the framed instance");
+    }
+    s.reset_camera();
+    s.history.record(before);
     s.objects[front].pos.x = 4.;
     let rear = s
         .pick(view, 0., 0.)
         .ok_or("3D preview lost the rear instance")?;
+    s.selected = rear;
+    let neighbor = s.objects[rear].transform();
     s.undo();
-    if rear == front || s.pick(view, 0., 0.) != Some(front) {
+    if rear == front
+        || s.selected != rear
+        || s.objects[front].transform() != before
+        || s.objects[rear].transform() != neighbor
+        || s.pick(view, 0., 0.) != Some(front)
+    {
         return Err("3D preview failed to move and restore the front instance");
     }
     Ok(())
@@ -43,6 +63,7 @@ enum Shape {
 struct Object {
     id: usize,
     name: String,
+    path: String,
     parent: Mat4,
     shape: Shape,
     pos: Vec3,
@@ -135,6 +156,7 @@ impl Default for Scene {
         let obj = |id, name: &str, shape, pos, scale, color| Object {
             id,
             name: name.into(),
+            path: String::new(),
             parent: Mat4::IDENTITY,
             shape,
             pos,
@@ -402,11 +424,24 @@ struct Vertex { @builtin(position) pos: vec4f, @location(0) color: vec3f }
 pub struct Preview {
     active: bool,
     scene: Scene,
-    other: Option<Scene>,
+    inactive: Vec<Scene>,
     status: String,
     gpu: Option<(wgpu::RenderPipeline, Targets, egui::TextureId)>,
 }
 impl Preview {
+    fn switch_sample(&mut self, next: Sample) {
+        if self.scene.sample == next {
+            return;
+        }
+        if let Some(scene) = self.inactive.iter_mut().find(|s| s.sample == next) {
+            std::mem::swap(&mut self.scene, scene);
+        } else {
+            self.inactive
+                .push(std::mem::replace(&mut self.scene, next.scene()));
+        }
+        self.status.clear();
+    }
+
     pub fn show(&mut self, ctx: &egui::Context, frame: &eframe::Frame) -> bool {
         let Some(rs) = frame.wgpu_render_state() else {
             return false;
@@ -420,11 +455,8 @@ impl Preview {
                     let mut next = self.scene.sample;
                     ui.selectable_value(&mut next, Sample::Primitives, "Primitives");
                     ui.selectable_value(&mut next, Sample::Instances, "glTF instances");
-                    if next != self.scene.sample {
-                        let other = self.other.take().unwrap_or_else(|| next.scene());
-                        self.other = Some(std::mem::replace(&mut self.scene, other));
-                        self.status.clear();
-                    }
+                    ui.selectable_value(&mut next, Sample::Nested, "Nested");
+                    self.switch_sample(next);
                     ui.separator();
                     let s = &mut self.scene;
                     let path = s.sample.path();
@@ -494,7 +526,8 @@ impl Preview {
                     });
                     ui.separator();
                     let o = &mut s.objects[s.selected];
-                    if s.sample == Sample::Instances {
+                    if s.sample != Sample::Primitives {
+                        ui.label(&o.path);
                         ui.heading(format!("Local transform  ·  #{}", o.id));
                     } else {
                         ui.heading("Transform");
@@ -612,6 +645,25 @@ impl Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_sample_keeps_edits_and_undo_separate() {
+        let mut p = Preview::default();
+        p.switch_sample(Sample::Nested);
+        let before = p.scene.objects[1].transform();
+        p.scene.objects[1].pos.x = 2.5;
+        p.scene.history.record(before);
+        p.switch_sample(Sample::Instances);
+        assert_eq!(p.scene.objects[1].pos.x, 0.25);
+        assert!(!p.scene.history.can_undo());
+        assert_ne!(p.scene.sample.path(), Sample::Nested.path());
+        p.switch_sample(Sample::Primitives);
+        p.switch_sample(Sample::Nested);
+        assert_eq!(p.scene.objects[1].pos.x, 2.5);
+        p.scene.undo();
+        assert_eq!(p.scene.objects[1].transform(), before);
+    }
+
     fn overlap(s: &Scene, m: Mat4) -> Vec3 {
         m.project_point3(s.objects[0].pos)
     }
@@ -737,12 +789,17 @@ mod tests {
             s.camera.yaw = 0.;
             s
         };
+        let mut framed = Sample::Nested.scene();
+        framed.camera.frame(&framed.objects[1], 448. / 480.);
         for (width, mut s, expected) in [
             (640, cubes(), Some("Copper")),
             (960, cubes(), Some("Teal")),
             (832, Scene::default(), None),
-            (704, instances::scene(), Some("Copper")),
-            (768, instances::scene(), Some("Teal")),
+            (704, Sample::Instances.scene(), Some("Copper")),
+            (768, Sample::Instances.scene(), Some("Teal")),
+            (896, Sample::Nested.scene(), Some("Copper")),
+            (1024, Sample::Nested.scene(), Some("Teal")),
+            (448, framed, Some("Copper")),
         ] {
             let size = [width, 480];
             let target = Targets::new(&d, size);
@@ -790,6 +847,33 @@ mod tests {
             let (red, green) = (data[offset], data[offset + 1]);
             assert_eq!(red > green, name == "Copper");
             assert!(red.max(green) > 80);
+            if s.sample == Sample::Nested {
+                // Compare off-center ray hits with the actual raster. Ignore
+                // silhouette pixels where GPU edge rounding can break a tie.
+                let visible = |x, y| {
+                    let i = ((y * width + x) * 4) as usize;
+                    let (r, g) = (data[i], data[i + 1]);
+                    (r.max(g) > 80).then_some(if r > g { "Copper" } else { "Teal" })
+                };
+                let mut hits = 0;
+                for y in (12..480).step_by(24) {
+                    for x in (12..width).step_by(24) {
+                        let pixel = visible(x, y);
+                        if [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)]
+                            .iter()
+                            .any(|&(u, v)| visible(u, v) != pixel)
+                        {
+                            continue;
+                        }
+                        let u = 2. * (x as f32 + 0.5) / width as f32 - 1.;
+                        let v = 1. - 2. * (y as f32 + 0.5) / 480.;
+                        let hit = s.pick(m, u, v).map(|i| s.objects[i].name.as_str());
+                        assert_eq!(hit, pixel, "pixel ({x},{y}) at width {width}");
+                        hits += usize::from(hit.is_some());
+                    }
+                }
+                assert!(hits > 0);
+            }
         }
     }
 }

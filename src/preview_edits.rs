@@ -13,20 +13,24 @@ use std::{
 pub(super) enum Sample {
     Primitives,
     Instances,
+    Nested,
 }
 
 impl Sample {
     pub(super) fn scene(self) -> Scene {
         match self {
             Self::Primitives => Scene::default(),
-            Self::Instances => super::instances::scene(),
+            Self::Instances => {
+                super::instances::load(self, include_bytes!("../docs/instances.glb"))
+            }
+            Self::Nested => super::instances::load(self, include_bytes!("../docs/nested.glb")),
         }
     }
 
     pub(super) fn camera(self) -> OrbitCamera {
         match self {
             Self::Primitives => OrbitCamera::default(),
-            Self::Instances => OrbitCamera {
+            Self::Instances | Self::Nested => OrbitCamera {
                 yaw: 0.,
                 pitch: 0.12,
                 distance: 6.,
@@ -39,6 +43,7 @@ impl Sample {
         Path::new(match self {
             Self::Primitives => ".vay-preview/primitives.json",
             Self::Instances => ".vay-preview/instances.json",
+            Self::Nested => ".vay-preview/nested.json",
         })
     }
 }
@@ -226,7 +231,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("vay-preview-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let path = dir.join("scene.json");
-        for sample in [Sample::Primitives, Sample::Instances] {
+        for sample in [Sample::Primitives, Sample::Instances, Sample::Nested] {
             let mut s = sample.scene();
             s.objects.swap(0, 1);
             s.objects[0].scale.x = 1.5;
