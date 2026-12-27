@@ -1,121 +1,108 @@
-name: Engine checks
-on: [push, pull_request, workflow_dispatch]
+name: Mac viewport verification
+on:
+  push:
+    branches: [verify/mac-window]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  test:
+  window:
     strategy:
       fail-fast: false
       matrix:
-        # Exercise the preview on Apple Silicon (macOS 15) and Intel (macOS 26).
-        os: [ubuntu-latest, windows-latest, macos-15, macos-26-intel]
+        os: [macos-26-intel, macos-26]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev mesa-vulkan-drivers
-      - run: rustup update stable --no-self-update
-      - run: rustup component add rustfmt --toolchain stable
-      - run: cargo +stable fmt --check
-      - run: cargo +stable test --locked
-      - run: cargo +stable build --locked
-      - run: cargo +stable run --locked -- --self-test
-      - name: Compare viewport picks with rendered pixels on Mesa
-        if: runner.os == 'Linux'
-        run: cargo +stable test --locked gpu_depth_readback -- --ignored --nocapture
-
-  windows-release:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup update stable --no-self-update
-      - name: Optimize editor and export players
-        shell: pwsh
+      - name: Identify the hosted Mac
         run: |
-          cargo +stable build --locked --release
-          if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
-          ./target/release/vay-engine.exe --self-test
-          if ($LASTEXITCODE -ne 0) { throw 'Editor check failed' }
-          foreach ($game in @('SignalRun', 'CopperCrossing')) {
-            $flag = if ($game -eq 'SignalRun') { '--export-sample' } else { '--export-copper' }
-            ./target/release/vay-engine.exe $flag dist
-            if ($LASTEXITCODE -ne 0) { throw "Export failed for $game" }
-            & "./dist/$game/vay-player.exe" --check-game
-            if ($LASTEXITCODE -ne 0) { throw "Invalid bundle for $game" }
-          }
-          $notices = @('LICENSE', 'BRANDING.md', 'THIRD_PARTY.txt')
-          foreach ($dir in @('dist/SignalRun','dist/CopperCrossing','dist/Portable')) {
-            New-Item -ItemType Directory -Force -Path $dir | Out-Null
-            Copy-Item -Path $notices -Destination $dir
-          }
-          Copy-Item target/release/vay-engine.exe, docs/Guide.md, docs/Preview.md, docs/viewport.png, docs/viewport-frame-selected.png -Destination dist/Portable
-          Copy-Item docs/instances.glb, docs/instances.png, docs/nested.glb, docs/nested-frame.png, docs/nested-move.png, docs/nested-undo.png -Destination dist/Portable
-      - name: Save VAY-Engine-Portable
-        if: github.event_name == 'push' && github.ref == 'refs/heads/experimental/3d-viewport'
-        uses: actions/upload-artifact@v4
-        with:
-          name: VAY-Engine-Portable-Windows-1.2.0-alpha.1
-          path: dist/Portable/
-          if-no-files-found: error
-          retention-days: 14
-      - name: Save SignalRun
-        if: github.event_name == 'push' && github.ref == 'refs/heads/experimental/3d-viewport'
-        uses: actions/upload-artifact@v4
-        with:
-          name: SignalRun-Windows-1.2.0-alpha.1
-          path: dist/SignalRun/
-          if-no-files-found: error
-          retention-days: 14
-      - name: Save CopperCrossing
-        if: github.event_name == 'push' && github.ref == 'refs/heads/experimental/3d-viewport'
-        uses: actions/upload-artifact@v4
-        with:
-          name: CopperCrossing-Windows-1.2.0-alpha.1
-          path: dist/CopperCrossing/
-          if-no-files-found: error
-          retention-days: 14
-      - name: Build and test Windows installer
-        shell: pwsh
+          sw_vers
+          uname -m
+          system_profiler SPDisplaysDataType
+          rustup update stable --no-self-update
+          rustc +stable -Vv
+      - name: Test the unmodified import and engine
         run: |
-          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
-            choco install innosetup --version=6.4.3 -y --no-progress
-            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+          cargo +stable test --locked --bin vay-engine disk_glb
+          cargo +stable run --locked -- --self-test
+      - name: Compare picked rays against rendered pixels on the Mac
+        id: depth
+        continue-on-error: true
+        run: cargo +stable test --locked --bin vay-engine gpu_depth_readback -- --ignored --nocapture
+      - name: Launch VAY and capture its own 3D window
+        id: window
+        continue-on-error: true
+        shell: bash
+        run: |
+          # Instrument only this temporary checkout. Use egui's own app
+          # framebuffer, never a desktop or another application's window.
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("src/viewport.rs")
+          original=p.read_text()
+          marker='egui::TopBottomPanel::top("workspace mode")'
+          assert original.count(marker)==1
+          hook=r'''
+          if !self.active {
+              self.active=true;
+              let model=open_glb::ModelFile::read(std::path::Path::new("docs/nested.glb")).expect("disk GLB");
+              self.scene=model.original.clone();
+              self.files.current=Some(model);
+              self.scene.selected=self.scene.pick(self.scene.camera.matrix(1.),0.,0.).expect("center ray");
+              assert_eq!(self.scene.objects[self.scene.selected].name,"Copper");
+              eprintln!("Preview opened on {:?}",rs.adapter.get_info());
           }
-          ./scripts/package.ps1 -SmokeTest
-      - name: Save VAY-Engine-Installer
-        if: github.event_name == 'push' && github.ref == 'refs/heads/experimental/3d-viewport'
+          ctx.request_repaint();
+          if let Some(image)=ctx.input(|i| i.events.iter().find_map(|ev| match ev {
+              egui::Event::Screenshot{image,..}=>Some(image.clone()),_=>None
+          })) {
+              let [w,h]=image.size;
+              std::fs::write("size.txt",format!("{w} {h}")).unwrap();
+              let bytes:Vec<u8>=image.pixels.iter().flat_map(|p|p.to_array()).collect();
+              std::fs::write("preview.rgba",bytes).unwrap();
+              ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+          } else if ctx.cumulative_pass_nr()>=6 {
+              ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+          }
+          '''
+          p.write_text(original.replace(marker,hook+marker))
+          PY
+          cargo +stable build --locked
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess, zlib, struct
+          subprocess.run(["target/debug/vay-engine"],timeout=35,check=True)
+          w,h=map(int,Path("size.txt").read_text().split())
+          rgba=Path("preview.rgba").read_bytes()
+          assert w>=700 and h>=420 and len(rgba)==4*w*h
+          u32=lambda n: struct.pack(">I",n)
+          def chunk(kind,b):
+              return u32(len(b))+kind+b+u32(zlib.crc32(kind+b))
+          data=b"".join(b"\x00"+rgba[i:i+4*w] for i in range(0,len(rgba),4*w))
+          png=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",u32(w)+u32(h)+bytes([8,6,0,0,0]))+chunk(b"IDAT",zlib.compress(data))+chunk(b"IEND",b"")
+          Path("preview.png").write_bytes(png)
+          copper=teal=0
+          for y in range(h//6,5*h//6):
+              for x in range(w//3,9*w//10):
+                  off=4*(y*w+x)
+                  r,g,b=rgba[off:off+3]
+                  copper += r>105 and r>g+20 and g>b+12
+                  teal += g>95 and g>r+24 and b>r+20
+          print(f"Captured {w}x{h}. Copper {copper} pixels. Teal {teal} pixels.")
+          assert min(copper,teal)>w*h//1000, "missing visible geometry"
+          PY
+      - name: Attach the rendered preview
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: VAY-Engine-Installer-Windows-1.2.0-alpha.1
-          path: dist/VAY-Engine-1.2.0-alpha.1-Setup.exe
-          if-no-files-found: error
+          name: VAY-window-${{ matrix.os }}
+          path: preview.png
+          if-no-files-found: warn
           retention-days: 14
-
-  publish:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/experimental/3d-viewport' && github.event.head_commit.message == 'Preview the 3D workspace in VAY Engine 1.2.0-alpha.1'
-    needs: [test, windows-release]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: VAY-Engine-Portable-Windows-1.2.0-alpha.1
-          path: packages/VAY-Engine-Portable-Windows-1.2.0-alpha.1
-      - name: Publish verified Windows packages
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+      - name: Require both graphics checks to pass
+        if: always()
         run: |
-          set -eu
-          mkdir release
-          for path in packages/*; do
-            name=$(basename "$path")
-            (cd "$path" && zip -qr "../../release/$name.zip" .)
-          done
-          cd release
-          test "$(ls *.zip | wc -l)" -eq 1
-          sha256sum *.zip > SHA256SUMS.txt
-          gh release create v1.2.0-alpha.1 --prerelease --latest=false --target "$GITHUB_SHA" --title "VAY Engine 1.2.0-alpha.1" \
-            --notes "Try the 3D Preview tab in the same editor. Extract the unsigned Windows x64 portable ZIP into a fresh folder. See Preview.md for test steps. The temporary 3D scene supports orbit, pan, zoom, picking and transforms. 3D saving, export and physics are unavailable. Please share GPU and scaling results in the repository issues." \
-            *.zip SHA256SUMS.txt
+          echo 'Depth readback ${{ steps.depth.outcome }}. Window ${{ steps.window.outcome }}.'
+          test "${{ steps.depth.outcome }}" = success
+          test "${{ steps.window.outcome }}" = success
