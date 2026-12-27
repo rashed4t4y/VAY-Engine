@@ -669,6 +669,11 @@ impl Preview {
         let factor =
             (d.limits().max_texture_dimension_2d.min(4096) as f32 / pixels.max_elem()).min(1.);
         let size = [pixels.x, pixels.y].map(|v| (v * factor).round().max(1.) as u32);
+        if response.clicked() {
+            if let (Some(game), Some(point)) = (&mut self.game, response.interact_pointer_pos()) {
+                game.place_at(rect, point);
+            }
+        }
         let lighting = self.game.as_ref().map(|game| (game.sun(), game.ambient));
         let s = self
             .game

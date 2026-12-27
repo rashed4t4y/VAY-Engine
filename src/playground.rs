@@ -5,6 +5,10 @@ use super::{egui, Mat4, Object, OrbitCamera, Scene, Shape, Vec3};
 const DT: f64 = 1.0 / 120.0;
 const RADIUS: f32 = 0.36;
 const SPAWN: Vec3 = Vec3::new(-2.65, 0.37, 1.95);
+const PAD: usize = 1;
+const STRIPES: usize = 4;
+const X_RANGE: std::ops::RangeInclusive<f32> = 1.2..=3.15;
+const Z_RANGE: std::ops::RangeInclusive<f32> = -2.4..=-1.25;
 const GOAL: Vec3 = Vec3::new(2.65, 0.003, -1.9);
 const WALL: Vec3 = Vec3::new(0.27, 0.47, 0.68);
 const STEP: Vec3 = Vec3::new(0.57, 0.44, 0.9);
@@ -106,14 +110,21 @@ impl Ball {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Edit,
+    Playing,
+    Paused,
+    Finished,
+}
+
 pub(super) struct Playground {
     pub(super) scene: Scene,
     ball: Ball,
     previous: Vec3,
     remainder: f64,
     jump: bool,
-    paused: bool,
-    won: bool,
+    mode: Mode,
     ticks: u64,
     azimuth: f32,
     height: f32,
@@ -180,6 +191,15 @@ impl Default for Playground {
             Vec3::ONE,
             Vec3::new(0.046, 0.095, 0.17),
         );
+        for i in -1..=1 {
+            add(
+                "Goal stripe",
+                Shape::Plane,
+                GOAL + Vec3::new(0., 0.0015, i as f32 * 0.24),
+                Vec3::new(0.38, 1., 0.045),
+                Vec3::new(0.74, 1., 0.95),
+            );
+        }
         for x in -4..4 {
             for z in -3..3 {
                 let shade = if (x + z) % 2 == 0 { 1. } else { 0.88 };
@@ -191,15 +211,6 @@ impl Default for Playground {
                     Vec3::new(0.16, 0.27, 0.425) * shade,
                 );
             }
-        }
-        for i in -1..=1 {
-            add(
-                "Goal stripe",
-                Shape::Plane,
-                GOAL + Vec3::new(0., 0.0015, i as f32 * 0.24),
-                Vec3::new(0.38, 1., 0.045),
-                Vec3::new(0.74, 1., 0.95),
-            );
         }
         for b in SOLIDS {
             add("Platform", Shape::Cube, b.pos, b.half, b.tint);
@@ -218,8 +229,7 @@ impl Default for Playground {
             previous: SPAWN,
             remainder: 0.,
             jump: false,
-            paused: false,
-            won: false,
+            mode: Mode::Edit,
             ticks: 0,
             azimuth: -42.,
             height: 48.,
@@ -240,17 +250,66 @@ impl Playground {
         Vec3::new(a.sin() * h.cos(), h.sin(), a.cos() * h.cos())
     }
 
-    fn restart(&mut self) {
-        let mut fresh = Self::default();
-        fresh.azimuth = self.azimuth;
-        fresh.height = self.height;
-        fresh.ambient = self.ambient;
-        fresh.update_shade();
-        *self = fresh;
+    fn pad(&self) -> Vec3 {
+        self.scene.objects[PAD].pos
+    }
+
+    // The collision check reads the same center and half extents as the drawing.
+    // Keep the whole pad inside the open area on the far side of the barriers.
+    fn move_pad(&mut self, x: f32, z: f32) {
+        if self.mode != Mode::Edit || !x.is_finite() || !z.is_finite() {
+            return;
+        }
+        let pos = Vec3::new(
+            x.clamp(*X_RANGE.start(), *X_RANGE.end()),
+            GOAL.y,
+            z.clamp(*Z_RANGE.start(), *Z_RANGE.end()),
+        );
+        self.scene.objects[PAD].pos = pos;
+        for (i, stripe) in self.scene.objects[STRIPES..STRIPES + 3]
+            .iter_mut()
+            .enumerate()
+        {
+            stripe.pos = pos + Vec3::new(0., 0.0015, (i as f32 - 1.) * 0.24);
+        }
+    }
+
+    pub(super) fn place_at(&mut self, rect: egui::Rect, point: egui::Pos2) {
+        if self.mode != Mode::Edit {
+            return;
+        }
+        let inv = self.scene.camera.viewport_matrix(rect).inverse();
+        let uv = (point - rect.min) / rect.size();
+        let p = Vec3::new(2. * uv.x - 1., 1. - 2. * uv.y, 0.);
+        let from = inv.project_point3(p);
+        let ray = inv.project_point3(p + Vec3::Z) - from;
+        if ray.y >= -1e-5 {
+            return;
+        }
+        let hit = from + ray * ((GOAL.y - from.y) / ray.y);
+        if X_RANGE.contains(&hit.x) && Z_RANGE.contains(&hit.z) {
+            self.move_pad(hit.x, hit.z);
+        }
+    }
+
+    // Reset the moving body and clock only. The level, light and camera
+    // belong to the editor and should survive every play/edit cycle.
+    fn reset_run(&mut self, mode: Mode) {
+        self.mode = mode;
+        self.ball = Ball {
+            pos: SPAWN,
+            velocity: Vec3::ZERO,
+            grounded: false,
+        };
+        self.previous = SPAWN;
+        self.remainder = 0.;
+        self.jump = false;
+        self.ticks = 0;
+        self.update_ball();
     }
 
     fn advance(&mut self, seconds: f64, dir: Vec3, jump: bool) {
-        if self.paused || self.won {
+        if self.mode != Mode::Playing {
             return;
         }
         self.jump |= jump;
@@ -262,16 +321,22 @@ impl Playground {
             self.previous = self.ball.pos;
             self.ball.step(dir, std::mem::take(&mut self.jump));
             if self.ball.pos.y < -3. {
-                self.restart();
+                self.reset_run(Mode::Playing);
                 return;
             }
-            let p = (self.ball.pos - GOAL).abs();
-            if p.x < 0.60 && p.z < 0.60 && self.ball.grounded && self.ball.pos.y < RADIUS + 0.02 {
-                self.won = true;
+            let p = (self.ball.pos - self.pad()).abs();
+            let half = self.scene.objects[PAD].scale;
+            if p.x < half.x && p.z < half.z && self.ball.grounded && self.ball.pos.y < RADIUS + 0.02
+            {
+                self.mode = Mode::Finished;
                 self.previous = self.ball.pos;
                 break;
             }
         }
+        self.update_ball();
+    }
+
+    fn update_ball(&mut self) {
         let p = self
             .previous
             .lerp(self.ball.pos, (self.remainder / DT).clamp(0., 1.) as f32);
@@ -297,27 +362,61 @@ impl Playground {
             .exact_width(217.)
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.heading("Copper hop");
-                    ui.label("Jump the lavender walls and land on the striped mint pad.");
-                    ui.horizontal(|ui| {
-                        if ui
-                            .button(if self.paused { "Resume" } else { "Pause" })
-                            .clicked()
-                        {
-                            self.paused = !self.paused;
-                        }
-                        if ui.button("Restart").clicked() {
-                            self.restart();
-                        }
-                    });
-                    ui.label("WASD or arrows to move · Space to jump");
-                    if self.won {
-                        ui.colored_label(
-                            egui::Color32::LIGHT_GREEN,
-                            format!("Finished in {:.2} s", self.ticks as f64 * DT),
+                    ui.heading("Copper Hop");
+                    if self.mode == Mode::Edit {
+                        ui.label(
+                            "Move the striped pad in the far corner with a click or the sliders.",
                         );
+                        let mut goal = self.pad();
+                        ui.add(
+                            egui::Slider::new(&mut goal.x, X_RANGE)
+                                .text("X")
+                                .fixed_decimals(2),
+                        );
+                        ui.add(
+                            egui::Slider::new(&mut goal.z, Z_RANGE)
+                                .text("Z")
+                                .fixed_decimals(2),
+                        );
+                        if goal != self.pad() {
+                            self.move_pad(goal.x, goal.z);
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("Play").clicked() {
+                                self.reset_run(Mode::Playing);
+                            }
+                            if ui.button("Reset goal").clicked() {
+                                self.move_pad(GOAL.x, GOAL.z);
+                            }
+                        });
                     } else {
-                        ui.label(format!("Time   {:.2} s", self.ticks as f64 * DT));
+                        ui.label("Jump the lavender walls and land on the striped mint pad.");
+                        ui.horizontal_wrapped(|ui| {
+                            match self.mode {
+                                Mode::Playing if ui.button("Pause").clicked() => {
+                                    self.mode = Mode::Paused
+                                }
+                                Mode::Paused if ui.button("Resume").clicked() => {
+                                    self.mode = Mode::Playing
+                                }
+                                _ => {}
+                            }
+                            if ui.button("Restart").clicked() {
+                                self.reset_run(Mode::Playing);
+                            }
+                            if ui.button("Edit goal").clicked() {
+                                self.reset_run(Mode::Edit);
+                            }
+                        });
+                        ui.label("WASD or arrows to move · Space to jump");
+                        if self.mode == Mode::Finished {
+                            ui.colored_label(
+                                egui::Color32::LIGHT_GREEN,
+                                format!("Finished in {:.2} s", self.ticks as f64 * DT),
+                            );
+                        } else {
+                            ui.label(format!("Time   {:.2} s", self.ticks as f64 * DT));
+                        }
                     }
                     ui.separator();
                     ui.heading("Sunlight");
@@ -342,8 +441,8 @@ impl Playground {
         if old_sun != self.sun() {
             self.update_shade();
         }
-        if !ctx.input(|i| i.focused) {
-            self.paused = true;
+        if self.mode == Mode::Playing && !ctx.input(|i| i.focused) {
+            self.mode = Mode::Paused;
         }
         let (dir, jump, elapsed) = ctx.input(|i| {
             let held = |a, b| {
@@ -359,11 +458,21 @@ impl Playground {
                     0.,
                     held(Key::S, Key::ArrowDown) - held(Key::W, Key::ArrowUp),
                 ),
-                i.key_pressed(Key::Space),
+                i.events.iter().any(|ev| {
+                    matches!(
+                        ev,
+                        egui::Event::Key {
+                            key: Key::Space,
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        }
+                    )
+                }),
                 i.unstable_dt as f64,
             )
         });
-        if !self.paused && !self.won {
+        if self.mode == Mode::Playing {
             let direction = glam::Quat::from_rotation_y(self.scene.camera.yaw) * dir;
             self.advance(elapsed, direction, jump);
             ctx.request_repaint_after(std::time::Duration::from_millis(8));
@@ -377,6 +486,7 @@ mod tests {
 
     fn run(hz: u32) -> Playground {
         let mut p = Playground::default();
+        p.reset_run(Mode::Playing);
         for step in 0..hz * 2 {
             p.advance(
                 1. / hz as f64,
@@ -401,6 +511,7 @@ mod tests {
     #[test]
     fn physics_blocks_wall_jumps_once_and_drops_stalls() {
         let mut p = Playground::default();
+        p.reset_run(Mode::Playing);
         p.advance(5., Vec3::ZERO, false);
         assert_eq!(p.ticks, 12);
         for _ in 0..100 {
@@ -418,18 +529,17 @@ mod tests {
             p.advance(DT, -Vec3::Z, false);
         }
         assert!(p.ball.pos.z < 0.);
-        p.paused = true;
+        p.mode = Mode::Paused;
         let pos = p.ball.pos;
         p.advance(1., Vec3::X, true);
         assert_eq!(pos, p.ball.pos);
-        p.restart();
+        p.reset_run(Mode::Playing);
         assert_eq!(p.ball.pos, SPAWN);
         assert_eq!(p.ticks, 0);
     }
-    #[test]
-    fn physics_can_reach_goal_by_steering_and_jumping() {
-        let mut p = Playground::default();
-        for _ in 0..142 {
+    fn route(p: &mut Playground, right_ticks: u32) {
+        p.reset_run(Mode::Playing);
+        for _ in 0..right_ticks {
             p.advance(DT, Vec3::X, false);
         }
         for _ in 0..12 {
@@ -438,11 +548,59 @@ mod tests {
         for i in 0..140 {
             p.advance(DT, -Vec3::Z, i == 0);
         }
-        assert!(p.won, "ended at {:?}", p.ball.pos);
+    }
+    #[test]
+    fn physics_can_reach_goal_by_steering_and_jumping() {
+        let mut p = Playground::default();
+        route(&mut p, 142);
+        assert_eq!(p.mode, Mode::Finished, "ended at {:?}", p.ball.pos);
         let ticks = p.ticks;
         p.advance(0.1, Vec3::X, true);
         assert_eq!(p.ticks, ticks);
     }
+    #[test]
+    fn moved_pad_changes_the_win_location_and_survives_restarts() {
+        let mut p = Playground::default();
+        p.move_pad(1.55, -2.);
+        let goal = p.pad();
+        assert_eq!(goal.x, 1.55);
+        for stripe in &p.scene.objects[STRIPES..STRIPES + 3] {
+            assert_eq!(stripe.pos.x, goal.x);
+            assert!((stripe.pos.z - goal.z).abs() < 0.25);
+        }
+        p.advance(1., Vec3::X, true);
+        assert_eq!(p.ticks, 0);
+        route(&mut p, 142);
+        assert_eq!(p.mode, Mode::Playing);
+        p.move_pad(GOAL.x, GOAL.z);
+        assert_eq!(p.pad(), goal);
+        route(&mut p, 110);
+        assert_eq!(p.mode, Mode::Finished, "ended at {:?}", p.ball.pos);
+        p.reset_run(Mode::Edit);
+        assert_eq!(p.pad(), goal);
+        assert_eq!(p.ticks, 0);
+        assert_eq!(p.ball.pos, SPAWN);
+        p.move_pad(100., -100.);
+        assert!(X_RANGE.contains(&p.pad().x) && Z_RANGE.contains(&p.pad().z));
+    }
+
+    #[test]
+    fn pad_placement_tracks_the_camera_across_aspect_ratios() {
+        let mut p = Playground::default();
+        for aspect in [0.9, 1.3, 1.8, 2.1] {
+            let rect =
+                egui::Rect::from_min_size(egui::pos2(225., 36.), egui::vec2(360. * aspect, 360.));
+            p.scene.camera.yaw += 0.12;
+            let target = Vec3::new(1.3 + aspect * 0.4, GOAL.y, -2.2);
+            let ndc = p.scene.camera.viewport_matrix(rect).project_point3(target);
+            let point = rect.min + rect.size() * egui::vec2(0.5 + ndc.x * 0.5, 0.5 - ndc.y * 0.5);
+            p.place_at(rect, point);
+            assert!(p.pad().abs_diff_eq(target, 0.001));
+            p.place_at(rect, rect.min);
+            assert!(p.pad().abs_diff_eq(target, 0.001));
+        }
+    }
+
     #[test]
     fn shadow_faces_share_an_upward_normal_after_rotating_the_sun() {
         for angle in [-180., -90., -42., 0., 90., 180.] {
@@ -458,6 +616,7 @@ mod tests {
     #[test]
     fn lighting_changes_color_without_changing_geometry_or_simulation() {
         let mut p = Playground::default();
+        p.reset_run(Mode::Playing);
         let m = p.scene.camera.matrix(1.5);
         let before = p.scene.lit_vertices(m, p.sun(), p.ambient);
         p.azimuth += 180.;
