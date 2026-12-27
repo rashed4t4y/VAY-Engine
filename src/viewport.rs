@@ -75,11 +75,27 @@ impl Object {
 struct Scene {
     objects: Vec<Object>,
     selected: usize,
+    camera: OrbitCamera,
+}
+
+#[derive(Debug, PartialEq)]
+struct OrbitCamera {
     target: Vec3,
     yaw: f32,
     pitch: f32,
     distance: f32,
 }
+impl Default for OrbitCamera {
+    fn default() -> Self {
+        Self {
+            target: Vec3::ZERO,
+            yaw: 0.4,
+            pitch: 0.38,
+            distance: 9.,
+        }
+    }
+}
+
 impl Default for Scene {
     fn default() -> Self {
         let obj = |name, shape, pos, scale, color| Object {
@@ -122,25 +138,49 @@ impl Default for Scene {
                 ),
             ],
             selected: 0,
-            target: Vec3::ZERO,
-            yaw: 0.4,
-            pitch: 0.38,
-            distance: 9.,
+            camera: OrbitCamera::default(),
         }
     }
 }
-impl Scene {
-    fn camera(&self) -> Quat {
+impl OrbitCamera {
+    const FOV_Y: f32 = PI / 4.;
+    const MAX_DISTANCE: f32 = 80.;
+
+    fn rotation(&self) -> Quat {
         Quat::from_rotation_y(self.yaw) * Quat::from_rotation_x(-self.pitch)
     }
     fn matrix(&self, aspect: f32) -> Mat4 {
-        let eye = self.target + self.camera() * Vec3::Z * self.distance;
-        Mat4::perspective_rh(PI / 4., aspect, 0.05, 400.)
+        let eye = self.target + self.rotation() * Vec3::Z * self.distance;
+        Mat4::perspective_rh(Self::FOV_Y, aspect, 0.05, 400.)
             * Mat4::look_at_rh(eye, self.target, Vec3::Y)
     }
     // The image fills this logical rect even when the GPU target is rounded or capped.
     fn viewport_matrix(&self, rect: egui::Rect) -> Mat4 {
-        self.matrix(rect.width() / rect.height())
+        self.matrix(rect.aspect_ratio())
+    }
+    fn frame(&mut self, object: &Object, aspect: f32) {
+        self.target = object.pos;
+        let inverse = self.rotation().inverse();
+        let tan_half_fov = (Self::FOV_Y * 0.5).tan();
+        // Fit the transformed mesh at the current orbit angle. Each vertex
+        // needs enough depth for both axes, with a little space at the edges.
+        let mut distance = 1.0_f32;
+        for vertex in object.triangles().into_iter().flatten() {
+            let p = inverse * (vertex - self.target);
+            let extent = (p.x.abs() / aspect).max(p.y.abs());
+            distance = distance.max(p.z + (1.1 * extent / tan_half_fov).max(0.1));
+        }
+        self.distance = distance.min(Self::MAX_DISTANCE);
+    }
+}
+
+impl Scene {
+    fn reset_camera(&mut self) {
+        self.camera = OrbitCamera::default();
+    }
+    fn pick_at(&self, m: Mat4, rect: egui::Rect, point: egui::Pos2) -> Option<usize> {
+        let uv = (point - rect.min) / rect.size();
+        self.pick(m, 2. * uv.x - 1., 1. - 2. * uv.y)
     }
     fn pick(&self, m: Mat4, x: f32, y: f32) -> Option<usize> {
         let inv = m.inverse();
@@ -344,15 +384,21 @@ impl Preview {
             return false;
         }
         let s = &mut self.scene;
+        let mut frame_selected = false;
         egui::SidePanel::left("preview inspector")
             .default_width(235.)
             .resizable(true)
             .show(ctx, |ui| {
+                if ui.available_height() < 460. {
+                    ui.spacing_mut().item_spacing.y = 4.;
+                }
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.heading("Scene");
-                    for (i, o) in s.objects.iter().enumerate() {
-                        ui.selectable_value(&mut s.selected, i, o.name);
-                    }
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, o) in s.objects.iter().enumerate() {
+                            ui.selectable_value(&mut s.selected, i, o.name);
+                        }
+                    });
                     ui.separator();
                     ui.heading("Transform");
                     let o = &mut s.objects[s.selected];
@@ -376,16 +422,22 @@ impl Preview {
                         });
                     }
                     ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        frame_selected = ui.button("Frame selected").clicked();
+                        if ui.button("Reset camera").clicked() {
+                            s.reset_camera();
+                        }
+                    });
                     if ui.button("Reset scene and camera").clicked() {
                         *s = Scene::default();
                     }
                     ui.label("Drag to orbit. Right drag to pan. Scroll to zoom. Click to select.");
                 });
             });
-        egui::CentralPanel::default().show(ctx, |ui| self.viewport(ui, rs));
+        egui::CentralPanel::default().show(ctx, |ui| self.viewport(ui, rs, frame_selected));
         true
     }
-    fn viewport(&mut self, ui: &mut egui::Ui, rs: &RenderState) {
+    fn viewport(&mut self, ui: &mut egui::Ui, rs: &RenderState, frame_selected: bool) {
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
         if !rect.is_positive() {
@@ -397,24 +449,29 @@ impl Preview {
             (d.limits().max_texture_dimension_2d.min(4096) as f32 / pixels.max_elem()).min(1.);
         let size = [pixels.x, pixels.y].map(|v| (v * factor).round().max(1.) as u32);
         let s = &mut self.scene;
+        let camera = &mut s.camera;
+        if frame_selected {
+            camera.frame(&s.objects[s.selected], rect.aspect_ratio());
+        }
         let delta = response.drag_delta();
         if response.dragged_by(egui::PointerButton::Primary) {
-            s.yaw -= delta.x * 0.01;
-            s.pitch = (s.pitch + delta.y * 0.01).clamp(-1.52, 1.52);
+            camera.yaw -= delta.x * 0.01;
+            camera.pitch = (camera.pitch + delta.y * 0.01).clamp(-1.52, 1.52);
         }
         if response.dragged_by(egui::PointerButton::Secondary) {
-            s.target +=
-                s.camera() * Vec3::new(-delta.x, delta.y, 0.) * s.distance * 0.83 / rect.height();
+            camera.target +=
+                camera.rotation() * Vec3::new(-delta.x, delta.y, 0.) * camera.distance * 0.83
+                    / rect.height();
         }
         if response.hovered() {
-            s.distance = (s.distance * (-ui.input(|i| i.smooth_scroll_delta.y) * 0.003).exp())
-                .clamp(1., 80.);
+            camera.distance = (camera.distance
+                * (-ui.input(|i| i.smooth_scroll_delta.y) * 0.003).exp())
+            .clamp(1., OrbitCamera::MAX_DISTANCE);
         }
-        let m = s.viewport_matrix(rect);
+        let m = camera.viewport_matrix(rect);
         if response.clicked() {
             if let Some(p) = response.interact_pointer_pos() {
-                let uv = (p - rect.min) / rect.size();
-                if let Some(i) = s.pick(m, 2. * uv.x - 1., 1. - 2. * uv.y) {
+                if let Some(i) = s.pick_at(m, rect, p) {
                     s.selected = i;
                 }
             }
@@ -453,6 +510,74 @@ mod tests {
         m.project_point3(s.objects[0].pos)
     }
     #[test]
+    fn reset_camera_preserves_selection_and_edits() {
+        let mut s = Scene::default();
+        s.selected = 1;
+        s.objects[0].pos.x = 5.;
+        s.objects[1].rot.y = 47.;
+        s.objects[2].scale = Vec3::new(1.5, 0.5, 2.);
+        let transforms = |s: &Scene| {
+            s.objects
+                .iter()
+                .map(|o| (o.pos, o.rot, o.scale))
+                .collect::<Vec<_>>()
+        };
+        let before = transforms(&s);
+        s.camera.target = Vec3::new(1., 2., -3.);
+        s.camera.yaw = 1.2;
+        s.camera.pitch = -0.5;
+        s.camera.distance = 4.;
+        s.reset_camera();
+        assert_eq!(s.camera, OrbitCamera::default());
+        assert_eq!(s.selected, 1);
+        assert_eq!(transforms(&s), before);
+    }
+
+    #[test]
+    fn framing_fits_edited_geometry_without_changing_orbit() {
+        let mut s = Scene::default();
+        s.camera.yaw = -0.75;
+        s.camera.pitch = 0.6;
+        let angle = s.camera.rotation();
+        for object in &mut s.objects {
+            object.pos = Vec3::new(12., 3., -5.);
+            object.rot = Vec3::new(12., 64., 48.);
+            object.scale = Vec3::new(2., 0.5, 1.25);
+            for aspect in [0.5, 1., 2.] {
+                s.camera.frame(object, aspect);
+                assert_eq!(s.camera.target, object.pos);
+                assert_eq!(s.camera.rotation(), angle);
+                let m = s.camera.matrix(aspect);
+                for v in object.triangles().into_iter().flatten() {
+                    let p = m.project_point3(v);
+                    assert!(p.x.abs() < 1. && p.y.abs() < 1. && (0.0..1.0).contains(&p.z));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn picking_near_framed_sphere_edge_after_resize() {
+        let mut s = Scene::default();
+        let sphere = &mut s.objects[2];
+        sphere.pos = Vec3::new(10., 4., 3.);
+        let radius = sphere.scale.x;
+        for width in [357.25, 641.5, 901.75] {
+            let rect =
+                egui::Rect::from_min_size(egui::pos2(245.5, 27.25), egui::vec2(width, 479.5));
+            s.camera.frame(&s.objects[2], rect.aspect_ratio());
+            let m = s.camera.viewport_matrix(rect);
+            // The silhouette of a sphere centered on the optical axis is a circle in points.
+            let depth = (s.camera.distance.powi(2) - radius.powi(2)).sqrt();
+            let edge = rect.height() * 0.5 * radius / (depth * (OrbitCamera::FOV_Y * 0.5).tan());
+            for axis in [egui::Vec2::X, egui::Vec2::Y] {
+                let point = |fraction: f32| rect.center() + axis * (edge * fraction);
+                assert_eq!(s.pick_at(m, rect, point(0.98)), Some(2));
+                assert_ne!(s.pick_at(m, rect, point(1.02)), Some(2));
+            }
+        }
+    }
+    #[test]
     fn fractional_scaling_keeps_projection_in_points() {
         let s = Scene::default();
         let logical = egui::vec2(641.25, 479.5);
@@ -461,8 +586,8 @@ mod tests {
             let rect = egui::Rect::from_min_size(egui::pos2(12., 7.), logical);
             let aspect = logical.x / logical.y;
             assert_ne!(pixels.x.round() / pixels.y.round(), aspect);
-            let m = s.viewport_matrix(rect);
-            assert_eq!(m, s.matrix(aspect));
+            let m = s.camera.viewport_matrix(rect);
+            assert_eq!(m, s.camera.matrix(aspect));
             let p = m.project_point3(s.objects[2].pos);
             assert_eq!(s.pick(m, p.x, p.y), Some(2));
         }
@@ -470,10 +595,10 @@ mod tests {
     #[test]
     fn picking_tracks_aspect_and_depth() {
         let mut s = Scene::default();
-        s.yaw = 0.;
-        s.pitch = 0.;
+        s.camera.yaw = 0.;
+        s.camera.pitch = 0.;
         for aspect in [0.5, 1., 2.] {
-            let m = s.matrix(aspect);
+            let m = s.camera.matrix(aspect);
             let p = overlap(&s, m);
             assert_eq!(s.pick(m, p.x, p.y), Some(0));
             assert_eq!(s.pick(m, 0., 0.), Some(0));
@@ -482,7 +607,7 @@ mod tests {
             assert_eq!(s.pick(m, 0., 0.99), None);
         }
         s.objects[0].pos.x = 5.;
-        assert_eq!(s.pick(s.matrix(1.), 0., 0.), Some(1));
+        assert_eq!(s.pick(s.camera.matrix(1.), 0., 0.), Some(1));
     }
     #[test]
     #[ignore = "requires a graphics adapter"]
@@ -500,18 +625,16 @@ mod tests {
         ))
         .unwrap();
         let pipe = pipeline(&d);
-        let mut s = Scene {
-            pitch: 0.,
-            yaw: 0.,
-            ..Default::default()
-        };
+        let mut s = Scene::default();
+        s.camera.pitch = 0.;
+        s.camera.yaw = 0.;
         for (width, front) in [(640, true), (960, false), (832, true)] {
             let size = [width, 480];
             if width == 832 {
                 s = Scene::default();
             }
             let target = Targets::new(&d, size);
-            let m = s.matrix(width as f32 / 480.);
+            let m = s.camera.matrix(width as f32 / 480.);
             if !front {
                 s.objects[0].pos.x = 5.;
             }
