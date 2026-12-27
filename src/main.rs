@@ -513,6 +513,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut game = None;
     if !player && arg.as_deref() == Some("--self-test") {
         project::Project::copper().playable()?;
+        viewport::check_instances()?;
         let ctx = egui::Context::default();
         let mut app = DropLab::with_audio(None);
         let frame = ctx.run(Default::default(), |ctx| app.launcher(ctx));
