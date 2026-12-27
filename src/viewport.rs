@@ -1,20 +1,49 @@
-//! Temporary 3D workspace. No project data or 2D resources are modified.
+//! 3D preview. Its samples and snapshots are independent of the 2D workspace.
+#[path = "instances.rs"]
+mod instances;
+#[path = "preview_edits.rs"]
+mod preview_edits;
 use eframe::{
     egui,
     egui_wgpu::RenderState,
     wgpu::{self, util::DeviceExt},
 };
 use glam::{Mat4, Quat, Vec3};
+use preview_edits::{History, Sample};
 use std::f32::consts::{PI, TAU};
 
-#[derive(Clone, Copy)]
+/// Exercise the embedded scene in packaged builds without creating a GPU device.
+pub fn check_instances() -> Result<(), &'static str> {
+    let mut s = instances::scene();
+    let view = s.camera.matrix(1.);
+    let front = s
+        .pick(view, 0., 0.)
+        .ok_or("3D preview missed both instances")?;
+    if s.objects[front].name != "Copper" {
+        return Err("3D preview picked the rear instance");
+    }
+    s.history.record(s.objects[front].transform());
+    s.objects[front].pos.x = 4.;
+    let rear = s
+        .pick(view, 0., 0.)
+        .ok_or("3D preview lost the rear instance")?;
+    s.undo();
+    if rear == front || s.pick(view, 0., 0.) != Some(front) {
+        return Err("3D preview failed to move and restore the front instance");
+    }
+    Ok(())
+}
+
 enum Shape {
     Cube,
     Sphere,
     Plane,
+    Mesh(std::sync::Arc<[Triangle]>),
 }
 struct Object {
-    name: &'static str,
+    id: usize,
+    name: String,
+    parent: Mat4,
     shape: Shape,
     pos: Vec3,
     rot: Vec3,
@@ -29,7 +58,8 @@ impl Object {
             tris.push([a, b, c]);
             tris.push([a, c, d]);
         };
-        match self.shape {
+        match &self.shape {
+            Shape::Mesh(data) => tris.extend_from_slice(data),
             Shape::Cube => {
                 for n in [Vec3::X, Vec3::Y, Vec3::Z, -Vec3::X, -Vec3::Y, -Vec3::Z] {
                     let u = if n.x.abs() > 0.5 { Vec3::Y } else { Vec3::X };
@@ -62,17 +92,21 @@ impl Object {
             }
         }
         let r = self.rot * (PI / 180.);
-        let m = Mat4::from_scale_rotation_translation(
-            self.scale,
-            Quat::from_euler(glam::EulerRot::XYZ, r.x, r.y, r.z),
-            self.pos,
-        );
-        tris.into_iter()
-            .map(|tri| tri.map(|p| m.transform_point3(p)))
-            .collect()
+        let m = self.parent
+            * Mat4::from_scale_rotation_translation(
+                self.scale,
+                Quat::from_euler(glam::EulerRot::XYZ, r.x, r.y, r.z),
+                self.pos,
+            );
+        for tri in &mut tris {
+            *tri = tri.map(|p| m.transform_point3(p));
+        }
+        tris
     }
 }
 struct Scene {
+    sample: Sample,
+    history: History,
     objects: Vec<Object>,
     selected: usize,
     camera: OrbitCamera,
@@ -98,8 +132,10 @@ impl Default for OrbitCamera {
 
 impl Default for Scene {
     fn default() -> Self {
-        let obj = |name, shape, pos, scale, color| Object {
-            name,
+        let obj = |id, name: &str, shape, pos, scale, color| Object {
+            id,
+            name: name.into(),
+            parent: Mat4::IDENTITY,
             shape,
             pos,
             scale,
@@ -107,8 +143,11 @@ impl Default for Scene {
             color,
         };
         Self {
+            sample: Sample::Primitives,
+            history: History::default(),
             objects: vec![
                 obj(
+                    0,
                     "Copper",
                     Shape::Cube,
                     Vec3::new(-0.6, 0., 0.9),
@@ -116,6 +155,7 @@ impl Default for Scene {
                     Vec3::new(1., 0.53, 0.22),
                 ),
                 obj(
+                    1,
                     "Teal",
                     Shape::Cube,
                     Vec3::new(-0.2, 0., -1.3),
@@ -123,6 +163,7 @@ impl Default for Scene {
                     Vec3::new(0.16, 0.85, 0.78),
                 ),
                 obj(
+                    2,
                     "Sphere",
                     Shape::Sphere,
                     Vec3::new(2., -0.15, 0.8),
@@ -130,6 +171,7 @@ impl Default for Scene {
                     Vec3::new(0.5, 0.63, 1.),
                 ),
                 obj(
+                    3,
                     "Ground",
                     Shape::Plane,
                     -Vec3::Y,
@@ -159,7 +201,7 @@ impl OrbitCamera {
         self.matrix(rect.aspect_ratio())
     }
     fn frame(&mut self, object: &Object, aspect: f32) {
-        self.target = object.pos;
+        self.target = object.parent.transform_point3(object.pos);
         let inverse = self.rotation().inverse();
         let tan_half_fov = (Self::FOV_Y * 0.5).tan();
         // Fit the transformed mesh at the current orbit angle. Each vertex
@@ -176,7 +218,7 @@ impl OrbitCamera {
 
 impl Scene {
     fn reset_camera(&mut self) {
-        self.camera = OrbitCamera::default();
+        self.camera = self.sample.camera();
     }
     fn pick_at(&self, m: Mat4, rect: egui::Rect, point: egui::Pos2) -> Option<usize> {
         let uv = (point - rect.min) / rect.size();
@@ -360,6 +402,8 @@ struct Vertex { @builtin(position) pos: vec4f, @location(0) color: vec3f }
 pub struct Preview {
     active: bool,
     scene: Scene,
+    other: Option<Scene>,
+    status: String,
     gpu: Option<(wgpu::RenderPipeline, Targets, egui::TextureId)>,
 }
 impl Preview {
@@ -368,12 +412,45 @@ impl Preview {
             return false;
         };
         egui::TopBottomPanel::top("workspace mode").show(ctx, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut self.active, false, "2D");
                 ui.selectable_value(&mut self.active, true, "3D Preview");
                 if self.active {
                     ui.separator();
-                    ui.label("Temporary scene  /  changes stay in memory");
+                    let mut next = self.scene.sample;
+                    ui.selectable_value(&mut next, Sample::Primitives, "Primitives");
+                    ui.selectable_value(&mut next, Sample::Instances, "glTF instances");
+                    if next != self.scene.sample {
+                        let other = self.other.take().unwrap_or_else(|| next.scene());
+                        self.other = Some(std::mem::replace(&mut self.scene, other));
+                        self.status.clear();
+                    }
+                    ui.separator();
+                    let s = &mut self.scene;
+                    let path = s.sample.path();
+                    if ui
+                        .button("Save")
+                        .on_hover_text(format!("Replace {}", path.display()))
+                        .clicked()
+                    {
+                        self.status = match s.save(path) {
+                            Ok(()) => format!("Saved {}", path.display()),
+                            Err(e) => format!("Save failed: {e}"),
+                        };
+                    }
+                    if ui
+                        .button("Reopen")
+                        .on_hover_text("Replace this preview with its saved transforms")
+                        .clicked()
+                    {
+                        self.status = match s.reopen(path) {
+                            Ok(()) => "Reopened".into(),
+                            Err(e) => format!("Reopen failed: {e}"),
+                        };
+                    }
+                    if !self.status.is_empty() {
+                        ui.small(&self.status);
+                    }
                 }
             });
         });
@@ -393,15 +470,37 @@ impl Preview {
                     ui.spacing_mut().item_spacing.y = 4.;
                 }
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.heading("Scene");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.heading("Scene");
+                        if ui
+                            .add_enabled(s.history.can_undo(), egui::Button::new("Undo"))
+                            .clicked()
+                        {
+                            s.undo();
+                            self.status.clear();
+                        }
+                        if ui
+                            .add_enabled(s.history.can_redo(), egui::Button::new("Redo"))
+                            .clicked()
+                        {
+                            s.redo();
+                            self.status.clear();
+                        }
+                    });
                     ui.horizontal_wrapped(|ui| {
                         for (i, o) in s.objects.iter().enumerate() {
-                            ui.selectable_value(&mut s.selected, i, o.name);
+                            ui.selectable_value(&mut s.selected, i, &o.name);
                         }
                     });
                     ui.separator();
-                    ui.heading("Transform");
                     let o = &mut s.objects[s.selected];
+                    if s.sample == Sample::Instances {
+                        ui.heading(format!("Local transform  ·  #{}", o.id));
+                    } else {
+                        ui.heading("Transform");
+                    }
+                    let before = o.transform();
+                    let mut dragging = false;
                     for (label, v, range) in [
                         ("Position", &mut o.pos, -20.0..=20.0),
                         ("Rotation (degrees)", &mut o.rot, -360.0..=360.0),
@@ -412,15 +511,21 @@ impl Preview {
                             for (axis, value) in
                                 ["X ", "Y ", "Z "].into_iter().zip(v.as_mut().iter_mut())
                             {
-                                ui.add(
+                                let response = ui.add(
                                     egui::DragValue::new(value)
                                         .prefix(axis)
                                         .speed(0.05)
-                                        .range(range.clone()),
+                                        .range(range.clone())
+                                        .update_while_editing(false),
                                 );
+                                dragging |= response.dragged();
                             }
                         });
                     }
+                    if before != o.transform() {
+                        self.status.clear();
+                    }
+                    s.history.edit(before, o.transform(), dragging);
                     ui.separator();
                     ui.horizontal_wrapped(|ui| {
                         frame_selected = ui.button("Frame selected").clicked();
@@ -429,7 +534,8 @@ impl Preview {
                         }
                     });
                     if ui.button("Reset scene and camera").clicked() {
-                        *s = Scene::default();
+                        *s = s.sample.scene();
+                        self.status.clear();
                     }
                     ui.label("Drag to orbit. Right drag to pan. Scroll to zoom. Click to select.");
                 });
@@ -625,18 +731,26 @@ mod tests {
         ))
         .unwrap();
         let pipe = pipeline(&d);
-        let mut s = Scene::default();
-        s.camera.pitch = 0.;
-        s.camera.yaw = 0.;
-        for (width, front) in [(640, true), (960, false), (832, true)] {
+        let cubes = || {
+            let mut s = Scene::default();
+            s.camera.pitch = 0.;
+            s.camera.yaw = 0.;
+            s
+        };
+        for (width, mut s, expected) in [
+            (640, cubes(), Some("Copper")),
+            (960, cubes(), Some("Teal")),
+            (832, Scene::default(), None),
+            (704, instances::scene(), Some("Copper")),
+            (768, instances::scene(), Some("Teal")),
+        ] {
             let size = [width, 480];
-            if width == 832 {
-                s = Scene::default();
-            }
             let target = Targets::new(&d, size);
             let m = s.camera.matrix(width as f32 / 480.);
-            if !front {
-                s.objects[0].pos.x = 5.;
+            if expected == Some("Teal") {
+                let index = s.pick(m, 0., 0.).unwrap();
+                assert_eq!(s.objects[index].name, "Copper");
+                s.objects[index].pos.x = 5.;
             }
             target.draw(&d, &q, &pipe, &s.vertices(m));
             let buf = d.create_buffer(&BufferDescriptor {
@@ -663,16 +777,19 @@ mod tests {
             slice.map_async(MapMode::Read, |r| r.unwrap());
             d.poll(Maintain::Wait);
             let data = slice.get_mapped_range();
-            if width == 832 {
+            let Some(name) = expected else {
                 if std::env::var_os("VAY_CAPTURE").is_some() {
                     std::fs::write("target/preview.rgba", &*data).unwrap();
                 }
                 assert!(data.chunks_exact(4).any(|p| p[0] > 160));
                 continue;
-            }
+            };
             let offset = ((240 * width + width / 2) * 4) as usize;
-            assert_eq!(data[offset] > data[offset + 1], front);
-            assert!(data[offset + 1] > 80);
+            let picked = s.pick(m, 0., 0.).unwrap();
+            assert_eq!(s.objects[picked].name, name);
+            let (red, green) = (data[offset], data[offset + 1]);
+            assert_eq!(red > green, name == "Copper");
+            assert!(red.max(green) > 80);
         }
     }
 }
