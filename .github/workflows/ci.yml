@@ -5,18 +5,23 @@ permissions:
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev mesa-vulkan-drivers
       - run: rustup update stable --no-self-update
       - run: rustup component add rustfmt --toolchain stable
       - run: cargo +stable fmt --check
       - run: cargo +stable test --locked
       - run: cargo +stable build --locked
+      - run: cargo +stable run --locked -- --self-test
+      - name: Compare viewport picks with rendered pixels on Mesa
+        if: runner.os == 'Linux'
+        run: cargo +stable test --locked gpu_depth_readback -- --ignored --nocapture
 
   windows-release:
     runs-on: windows-latest
@@ -42,7 +47,7 @@ jobs:
             New-Item -ItemType Directory -Force -Path $dir | Out-Null
             Copy-Item -Path $notices -Destination $dir
           }
-          Copy-Item target/release/vay-engine.exe, docs/Guide.md, docs/Preview.md, docs/viewport.png -Destination dist/Portable
+          Copy-Item target/release/vay-engine.exe, docs/Guide.md, docs/Preview.md, docs/viewport.png, docs/viewport-frame-selected.png, docs/instances.glb, docs/instances.png -Destination dist/Portable
       - name: Save VAY-Engine-Portable
         if: github.event_name == 'push' && github.ref == 'refs/heads/experimental/3d-viewport'
         uses: actions/upload-artifact@v4
