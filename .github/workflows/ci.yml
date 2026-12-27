@@ -47,7 +47,8 @@ jobs:
             New-Item -ItemType Directory -Force -Path $dir | Out-Null
             Copy-Item -Path $notices -Destination $dir
           }
-          Copy-Item target/release/vay-engine.exe, docs/Guide.md, docs/Preview.md, docs/viewport.png, docs/viewport-frame-selected.png, docs/instances.glb, docs/instances.png -Destination dist/Portable
+          Copy-Item target/release/vay-engine.exe, docs/Guide.md, docs/Preview.md, docs/viewport.png, docs/viewport-frame-selected.png -Destination dist/Portable
+          Copy-Item docs/instances.glb, docs/instances.png, docs/nested.glb, docs/nested-frame.png, docs/nested-move.png, docs/nested-undo.png -Destination dist/Portable
       - name: Save VAY-Engine-Portable
         if: github.event_name == 'push' && github.ref == 'refs/heads/experimental/3d-viewport'
         uses: actions/upload-artifact@v4
