@@ -1,6 +1,8 @@
 <img src="docs/terminal.png" width="320" alt="VAY in copper and teal terminal blocks">
 
-# VAY Engine 1.1.0
+# VAY Engine 1.2.0-alpha.1
+
+**Experimental branch** · [Test the 3D preview](docs/Preview.md) · [Stable 1.1.0](https://github.com/vaytechlounge/VAY-Engine/releases/tag/v1.1.0)
 
 Build 2D games in a Rust editor with Lua scripting, Rapier physics and a wgpu renderer. Start with **Blank 2D scene** or open **Copper Crossing** to inspect a complete platformer. **Drop Lab** and **Signal Run** retain their dedicated editors.
 
@@ -90,9 +92,9 @@ These are development goals. The current release focuses on 2D.
 | 1.5 | Prototype a separate 3D viewport with depth testing and glTF |
 | 2.0 | Extend the editor to 3D lighting and physics |
 
-### Proposed 3D viewport experiment
+### 3D viewport experiment
 
-Following [@ansh1325’s suggestion](https://github.com/orgs/community/discussions/216564#discussioncomment-20796290), try a separate offscreen 3D pass using the editor’s existing wgpu device and queue. Keep the 2D renderer unchanged.
+Following [@ansh1325’s suggestion](https://github.com/orgs/community/discussions/216564#discussioncomment-20796290), this branch tests a separate offscreen 3D pass using the editor’s existing wgpu device and queue. Keep the 2D renderer unchanged.
 
 Before adding glTF, orbit two overlapping cubes and verify that clicking the overlap selects the nearer cube. Repeat after resizing the panel and moving the window between displays with different scale factors. Check that existing 2D projects still open and play.
 
